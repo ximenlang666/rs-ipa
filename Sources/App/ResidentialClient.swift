@@ -135,14 +135,30 @@ final class ResidentialClient {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = timeout
         cfg.timeoutIntervalForResource = timeout * 2
-        cfg.connectionProxyDictionary = proxyDictionary(p)
         cfg.httpShouldSetCookies = false
         cfg.httpCookieAcceptPolicy = .never
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.waitsForConnectivity = false
 
         let user = effectiveUsername(p, sticky: sticky)
-        preloadCredential(p, user: user)
+
+        // 关键：不把 URLSession 的代理直接指向 ipdeep。
+        // ipdeep 网关只认 `Host: gate.ipdeep.com` 的 CONNECT，而 CFNetwork 的 CONNECT
+        // 里 Host 永远是目标站，会被网关无视 → kCFErrorHTTPSProxyConnectionFailure(310)。
+        // 所以先指向本机中继，由中继自己发 CONNECT（Host 正确），再把字节原样透传。
+        let relay = LocalRelay.shared
+        relay.configure(proxy: p, username: user)
+        let relayPort = try relay.ensureStarted()
+
+        cfg.connectionProxyDictionary = [
+            "HTTPEnable": 1,
+            "HTTPProxy": "127.0.0.1",
+            "HTTPPort": Int(relayPort),
+            "HTTPSEnable": 1,
+            "HTTPSProxy": "127.0.0.1",
+            "HTTPSPort": Int(relayPort),
+            "ExcludeSimpleHostnames": 0
+        ]
 
         let delegate = ProxyAuthDelegate(user: user, pass: p.password)
         let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)

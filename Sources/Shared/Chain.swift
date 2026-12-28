@@ -188,7 +188,7 @@ final class ChainTunnel {
 
     private static func httpConnect(_ conn: NWConnection, hop: Hop, target: String) async throws {
         var req = "CONNECT \(target) HTTP/1.1\r\n"
-        req += "Host: \(target)\r\n"
+        req += "Host: \(hop.host)\r\n"
         req += "Proxy-Connection: keep-alive\r\n"
         req += "User-Agent: ResidentialSwitcher/1.0 (iOS)\r\n"
         if let u = hop.username, let p = hop.password, !u.isEmpty {
