@@ -13,17 +13,46 @@ final class ProxyStore: ObservableObject {
     @Published var lastGeo = "-"
 
     private let key = "rs.pool.v1"
+    private let seedKey = "rs.seed.ipdeep.v1"
+
+    /// 内置默认线路：ipdeep 美国住宅（照你给的链接原样保存）
+    static let ipdeepDefault = ResidentialProxy(
+        name: "ipdeep-US",
+        host: "gate.ipdeep.com",
+        port: 8082,
+        username: "d3612738000-res-country-us-session-21697330-sessiontime-5",
+        password: "ddd123123",
+        scheme: .http,
+        sessionTemplate: "{user}",
+        enabled: true
+    )
 
     init() {
+        var loaded: PoolState
         if let d = UserDefaults.standard.data(forKey: key),
            let s = try? JSONDecoder().decode(PoolState.self, from: d) {
-            state = s
+            loaded = s
         } else {
-            state = PoolState(proxies: [
-                ResidentialProxy(name: "住宅线路1", host: "", port: 8000,
-                                 username: "", password: "")
-            ])
+            loaded = PoolState()
         }
+
+        // 首次启动或从旧版本升级：把 ipdeep 默认线路塞进池子，免得每次手输
+        if !UserDefaults.standard.bool(forKey: seedKey) {
+            let def = Self.ipdeepDefault
+            let exists = loaded.proxies.contains {
+                $0.host.lowercased() == def.host.lowercased() && $0.port == def.port
+            }
+            if !exists {
+                loaded.proxies.insert(def, at: 0)
+            }
+            // 清掉旧版留下的空壳占位行
+            loaded.proxies.removeAll { $0.host.isEmpty && $0.username.isEmpty }
+            if loaded.proxies.isEmpty { loaded.proxies = [def] }
+            UserDefaults.standard.set(true, forKey: seedKey)
+        }
+
+        if loaded.proxies.isEmpty { loaded.proxies = [Self.ipdeepDefault] }
+        state = loaded
         log("就绪。前提：FlClash 已开启 VPN 并已出海")
     }
 
