@@ -14,7 +14,7 @@ final class ProxyAuthDelegate: NSObject, URLSessionTaskDelegate {
                     task: URLSessionTask,
                     didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if challenge.protectionSpace.isProxy || challenge.previousFailureCount < 3 {
+        if challenge.previousFailureCount < 3 {
             completionHandler(.useCredential,
                               URLCredential(user: user, password: pass, persistence: .forSession))
         } else {
