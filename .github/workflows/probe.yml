@@ -1,0 +1,17 @@
+name: probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  probe-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "linux runner ok"; uname -a
+
+  probe-macos-label:
+    runs-on: macos-13
+    steps:
+      - run: echo "macos runner ok"; sw_vers
