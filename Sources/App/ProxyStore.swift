@@ -1,0 +1,163 @@
+import Foundation
+import Combine
+
+@MainActor
+final class ProxyStore: ObservableObject {
+    @Published var state: PoolState {
+        didSet { save() }
+    }
+    @Published var logs: [String] = []
+    @Published var busy = false
+    @Published var lastExit = "-"
+    @Published var lastProxy = "-"
+    @Published var lastGeo = "-"
+
+    private let key = "rs.pool.v1"
+
+    init() {
+        if let d = UserDefaults.standard.data(forKey: key),
+           let s = try? JSONDecoder().decode(PoolState.self, from: d) {
+            state = s
+        } else {
+            state = PoolState(proxies: [
+                ResidentialProxy(name: "住宅线路1", host: "", port: 8000,
+                                 username: "", password: "")
+            ])
+        }
+        log("就绪。前提：FlClash 已开启 VPN 并已出海")
+    }
+
+    // MARK: 持久化
+
+    private func save() {
+        if let d = try? JSONEncoder().encode(state) {
+            UserDefaults.standard.set(d, forKey: key)
+        }
+    }
+
+    func log(_ s: String) {
+        logs.append(RSLog.line(s))
+        if logs.count > 300 { logs.removeFirst(logs.count - 300) }
+    }
+
+    // MARK: 轮换
+
+    var activeProxies: [ResidentialProxy] {
+        state.proxies.filter { $0.enabled && !$0.host.isEmpty }
+    }
+
+    func next() -> ResidentialProxy? {
+        let pool = activeProxies
+        guard !pool.isEmpty else { return nil }
+        let i = state.cursor % pool.count
+        state.cursor = (i + 1) % pool.count
+        return pool[i]
+    }
+
+    func rotateNow() {
+        ResidentialClient.shared.resetSessions()
+        log("手动切换：会话池已清空，后续连接全部换新 IP")
+    }
+
+    // MARK: 动作
+
+    func checkExit() {
+        guard !busy else { return }
+        guard let p = next() else {
+            log("线路池为空，先在下面填网关域名和账号")
+            return
+        }
+        busy = true
+        Task {
+            let ip = await ResidentialClient.shared.exitIP(p, sticky: state.sticky)
+            let geo = await ResidentialClient.shared.geo(p, sticky: state.sticky)
+            self.lastExit = ip
+            self.lastProxy = "\(p.name)  \(p.display)"
+            self.lastGeo = geo
+            self.log("出口 \(ip) via \(p.name)")
+            self.log("归属 \(geo)")
+            self.busy = false
+        }
+    }
+
+    func burst(_ n: Int = 5) {
+        guard !busy else { return }
+        guard !activeProxies.isEmpty else {
+            log("线路池为空")
+            return
+        }
+        busy = true
+        Task {
+            for i in 1...n {
+                guard let p = next() else { break }
+                let ip = await ResidentialClient.shared.exitIP(p, sticky: state.sticky)
+                self.log("第\(i)次：\(ip)  via \(p.name)")
+            }
+            self.busy = false
+        }
+    }
+
+    func grab(_ urlString: String) {
+        guard !busy else { return }
+        guard let url = URL(string: urlString), url.scheme != nil else {
+            log("URL 写法有误：\(urlString)")
+            return
+        }
+        guard let p = next() else {
+            log("线路池为空")
+            return
+        }
+        busy = true
+        Task {
+            do {
+                let r = try await ResidentialClient.shared.fetch(url, via: p, sticky: state.sticky)
+                let preview = r.text
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\r", with: " ")
+                self.log("GET \(url.absoluteString) → HTTP \(r.code)，\(r.data.count) 字节")
+                self.log("预览：" + String(preview.prefix(220)))
+            } catch {
+                let n = error as NSError
+                self.log("请求失败：\(n.domain)#\(n.code) \(n.localizedDescription)")
+            }
+            self.busy = false
+        }
+    }
+
+    // MARK: 导出 Clash 配置（给了 FlClash 原生串联用）
+
+    func clashConfig() -> String {
+        var s = "# 由 ResidentialSwitcher 生成\n"
+        s += "# 用法：把 proxies / proxy-groups 两段并进 FlClash 的 config.yaml\n"
+        s += "# 机场-落地 换成你实际在用的节点名\n\n"
+        s += "proxies:\n"
+
+        var names: [String] = []
+        for (i, p) in activeProxies.enumerated() {
+            let name = "住宅-\(i + 1)"
+            names.append("\"\(name)\"")
+            let type = p.scheme == .socks5 ? "socks5" : "http"
+            let sampleUser = p.sessionTemplate
+                .replacingOccurrences(of: "{user}", with: p.username)
+                .replacingOccurrences(of: "{session}", with: "r10a2f7c91")
+            s += "  - name: \"\(name)\"\n"
+            s += "    type: \(type)\n"
+            s += "    server: \(p.host)\n"
+            s += "    port: \(p.port)\n"
+            s += "    username: \"\(sampleUser)\"\n"
+            s += "    password: \"\(p.password)\"\n"
+            s += "    dialer-proxy: \"机场-落地\"\n"
+            s += "    udp: false\n\n"
+        }
+
+        s += "proxy-groups:\n"
+        s += "  - name: \"住宅轮换\"\n"
+        s += "    type: url-test\n"
+        s += "    url: \"http://api.ipify.org\"\n"
+        s += "    interval: 60\n"
+        s += "    tolerance: 30\n"
+        s += "    proxies: [\(names.joined(separator: ", "))]\n\n"
+        s += "rules:\n  - MATCH,住宅轮换\n"
+        return s
+    }
+}

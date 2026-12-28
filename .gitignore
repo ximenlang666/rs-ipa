@@ -1,0 +1,11 @@
+# 源自工作区根目录打包好，直接上传 GitHub 即可
+.build/
+build/DerivedData/
+build/ipa/
+build/*.ipa
+build/*.xcarchive/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+.DS_Store
+__pycache__/

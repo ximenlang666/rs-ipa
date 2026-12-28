@@ -1,0 +1,49 @@
+name: ResidentialSwitcher
+options:
+  bundleIdPrefix: local.residential
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    ENABLE_BITCODE: NO
+    ONLY_ACTIVE_ARCH: NO
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # 本地 Xcode 真机调试时填你自己的 Team ID；走 GitHub Actions 出无签名包时留空
+    DEVELOPMENT_TEAM: ""
+    # 默认出无签名包（全能签 / Sideloadly 自己重签）
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: ""
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGNING_ALLOWED: NO
+
+targets:
+  ResidentialSwitcher:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/App
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.residential.switcher
+        PRODUCT_NAME: ResidentialSwitcher
+        INFOPLIST_FILE: Sources/App/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+
+schemes:
+  ResidentialSwitcher:
+    build:
+      targets:
+        ResidentialSwitcher: all
+    run:
+      config: Debug
+    archive:
+      config: Release
