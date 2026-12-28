@@ -1,7 +1,11 @@
 import Foundation
 
-/// 代理认证：住宅网关基本都要求 Basic/Digest，系统会在 407 后回调这里
-final class ProxyAuthDelegate: NSObject, URLSessionTaskDelegate {
+/// 代理认证回调。
+/// 关键点：URLSession 的「代理认证」（407）走的是 **session 级** 委托
+/// `urlSession(_:didReceive challenge:)`，不是 task 级。
+/// 只实现 task 级时，407 之后没人接招，CFNetwork 直接抛
+/// kCFErrorHTTPSProxyConnectionFailure（310）。
+final class ProxyAuthDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
     private let user: String
     private let pass: String
 
@@ -10,16 +14,36 @@ final class ProxyAuthDelegate: NSObject, URLSessionTaskDelegate {
         self.pass = pass
     }
 
+    // session 级：代理认证走这里
+    func urlSession(_ session: URLSession,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        answer(challenge, completionHandler)
+    }
+
+    // task 级：服务器认证走这里（一并接住）
     func urlSession(_ session: URLSession,
                     task: URLSessionTask,
                     didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if challenge.previousFailureCount < 3 {
-            completionHandler(.useCredential,
-                              URLCredential(user: user, password: pass, persistence: .forSession))
-        } else {
+        answer(challenge, completionHandler)
+    }
+
+    private func answer(_ challenge: URLAuthenticationChallenge,
+                        _ completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let method = challenge.protectionSpace.authenticationMethod
+        let supported: Set<String> = [
+            NSURLAuthenticationMethodHTTPBasic,
+            NSURLAuthenticationMethodHTTPDigest,
+            NSURLAuthenticationMethodNTLM,
+            NSURLAuthenticationMethodNegotiate
+        ]
+        guard supported.contains(method), challenge.previousFailureCount < 3 else {
             completionHandler(.performDefaultHandling, nil)
+            return
         }
+        completionHandler(.useCredential,
+                          URLCredential(user: user, password: pass, persistence: .forSession))
     }
 }
 
@@ -73,7 +97,8 @@ final class ResidentialClient {
                 "HTTPPort": p.port,
                 "HTTPSEnable": 1,
                 "HTTPSProxy": p.host,
-                "HTTPSPort": p.port
+                "HTTPSPort": p.port,
+                "ExcludeSimpleHostnames": 0
             ]
         case .socks5:
             return [
@@ -81,6 +106,22 @@ final class ResidentialClient {
                 "SOCKSProxy": p.host,
                 "SOCKSPort": p.port
             ]
+        }
+    }
+
+    // MARK: 凭据预置
+
+    /// 把凭据塞进共享的 URLCredentialStorage，让 CFNetwork 在 407 之前就能预发
+    /// Proxy-Authorization，减少一轮往返，也避开部分 iOS 版本对代理 407 的处理差异。
+    private func preloadCredential(_ p: ResidentialProxy, user: String) {
+        let cred = URLCredential(user: user, password: p.password, persistence: .forSession)
+        for proto in ["http", "https"] {
+            let space = URLProtectionSpace(host: p.host,
+                                           port: p.port,
+                                           protocol: proto,
+                                           realm: nil,
+                                           authenticationMethod: NSURLAuthenticationMethodHTTPBasic)
+            URLCredentialStorage.shared.setDefaultCredential(cred, for: space)
         }
     }
 
@@ -100,7 +141,10 @@ final class ResidentialClient {
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.waitsForConnectivity = false
 
-        let delegate = ProxyAuthDelegate(user: effectiveUsername(p, sticky: sticky), pass: p.password)
+        let user = effectiveUsername(p, sticky: sticky)
+        preloadCredential(p, user: user)
+
+        let delegate = ProxyAuthDelegate(user: user, pass: p.password)
         let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
@@ -139,7 +183,14 @@ final class ResidentialClient {
     }
 
     private func shortError(_ e: Error) -> String {
-        let n = (e as NSError)
-        return "\(n.domain)#\(n.code) \(n.localizedDescription)"
+        let n = e as NSError
+        var s = "\(n.domain)#\(n.code)"
+        if let u = n.userInfo[NSUnderlyingErrorKey] as? NSError {
+            s += " <- \(u.domain)#\(u.code)"
+            if let u2 = u.userInfo[NSUnderlyingErrorKey] as? NSError {
+                s += " <- \(u2.domain)#\(u2.code)"
+            }
+        }
+        return s
     }
 }
