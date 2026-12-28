@@ -81,9 +81,8 @@ final class LocalRelay {
                     }
                     let p = url.port ?? 80
                     target = "\(h):\(p)"
-                    var path = url.path.isEmpty ? "/" : url.path
-                    if let q = url.query { path += "?" + q }
-                    var kept = ["\(method) \(path) HTTP/1.1"]
+                    // 网关要绝对形式（GET http://host/path），Host 头必须是网关域名
+                    var kept = ["\(method) \(urlPart) HTTP/1.1"]
                     for line in lines.dropFirst() where !line.isEmpty {
                         let low = line.lowercased()
                         if low.hasPrefix("host:") { continue }

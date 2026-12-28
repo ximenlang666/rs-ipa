@@ -116,6 +116,21 @@ final class ChainTunnel {
 
     // MARK: 底层
 
+    /// 直接开一条到 host:port 的裸 TCP（不走 CONNECT），用于明文 HTTP 代理请求
+    static func openTCP(host: String, port: UInt16, timeout: TimeInterval, queue: DispatchQueue) async throws -> NWConnection {
+        guard let p = NWEndpoint.Port(rawValue: port) else {
+            throw ChainError.handshake("端口非法 \(port)")
+        }
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: p, using: .tcp)
+        do {
+            try await waitReady(conn, timeout: timeout, queue: queue)
+            return conn
+        } catch {
+            conn.cancel()
+            throw error
+        }
+    }
+
     private static func waitReady(_ conn: NWConnection,
                                   timeout: TimeInterval,
                                   queue: DispatchQueue) async throws {

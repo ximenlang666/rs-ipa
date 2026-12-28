@@ -125,6 +125,43 @@ final class ResidentialClient {
         }
     }
 
+    // MARK: 裸隧道 HTTP（不经过 CFNetwork 代理栈）
+
+    private let rawQueue = DispatchQueue(label: "rs.client", attributes: .concurrent)
+
+    /// 直接用 NWConnection 连住宅网关，发明文绝对形式 GET（Host: 网关域名），
+    /// 完全不依赖 URLSession / connectionProxyDictionary，所以不会被 FlClash 的 TUN 或
+    /// CFNetwork 的「环回代理忽略」规则带偏。
+    private func rawHTTP(_ url: URL, via p: ResidentialProxy, sticky: Bool, timeout: TimeInterval = 25) async throws -> String {
+        let user = effectiveUsername(p, sticky: sticky)
+        let conn = try await ChainTunnel.openTCP(host: p.host, port: UInt16(p.port), timeout: timeout, queue: rawQueue)
+        defer { conn.cancel() }
+
+        var req = "GET \(url.absoluteString) HTTP/1.1\r\n"
+        req += "Host: \(p.host)\r\n"
+        req += "User-Agent: ResidentialSwitcher/1.0 (iOS)\r\n"
+        req += "Accept: */*\r\n"
+        req += "Proxy-Connection: close\r\n"
+        if !user.isEmpty {
+            let token = Data("\(user):\(p.password)".utf8).base64EncodedString()
+            req += "Proxy-Authorization: Basic \(token)\r\n"
+        }
+        req += "\r\n"
+        try await ChainTunnel.sendAll(conn, Data(req.utf8))
+
+        var buf = Data()
+        while true {
+            do {
+                let chunk = try await ChainTunnel.receiveSome(conn, max: 16384)
+                if chunk.isEmpty { break }
+                buf.append(chunk)
+                if buf.count > 1_000_000 { break }
+            } catch { break }
+        }
+        if buf.isEmpty { throw ChainError.closed }
+        return String(decoding: buf, as: UTF8.self)
+    }
+
     // MARK: 请求
 
     @discardableResult
@@ -174,25 +211,28 @@ final class ResidentialClient {
         return (data, code, String(decoding: data, as: UTF8.self))
     }
 
-    /// 出口 IP
+    /// 出口 IP —— 走裸隧道（明文 HTTP），每次调用用新会话号，所以 IP 会变
     func exitIP(_ p: ResidentialProxy, sticky: Bool) async -> String {
         do {
-            let url = URL(string: "https://api.ipify.org")!
-            let r = try await fetch(url, via: p, sticky: sticky, timeout: 25)
-            let ip = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if r.code == 200, !ip.isEmpty, ip.count <= 45 { return ip }
-            return "(HTTP \(r.code))"
+            let url = URL(string: "http://icanhazip.com/")!
+            let raw = try await rawHTTP(url, via: p, sticky: sticky)
+            let parts = raw.components(separatedBy: "\r\n\r\n")
+            let body = (parts.count > 1 ? parts[1] : "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let ip = body.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+            if !ip.isEmpty, ip.count <= 45 { return ip }
+            return "(HTTP \((raw.components(separatedBy: "\r\n").first ?? "").prefix(40)))"
         } catch {
             return "(失败: \(shortError(error)))"
         }
     }
 
-    /// 归属地，看 ASN 判断是不是真住宅
+    /// 归属地，看 ASN 判断是不是真住宅 —— 同样走裸隧道
     func geo(_ p: ResidentialProxy, sticky: Bool) async -> String {
         do {
             let url = URL(string: "http://ip-api.com/json/?fields=query,country,city,isp,org,as")!
-            let r = try await fetch(url, via: p, sticky: sticky, timeout: 25)
-            return r.text
+            let raw = try await rawHTTP(url, via: p, sticky: sticky)
+            let parts = raw.components(separatedBy: "\r\n\r\n")
+            return (parts.count > 1 ? parts[1] : raw).trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
             return "(失败: \(shortError(error)))"
         }

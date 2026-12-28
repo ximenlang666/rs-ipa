@@ -14,6 +14,7 @@ final class ProxyStore: ObservableObject {
 
     private let key = "rs.pool.v1"
     private let seedKey = "rs.seed.ipdeep.v1"
+    private let seedKey2 = "rs.seed.ipreed.v2"
 
     /// 内置默认线路：ipdeep 美国住宅（照你给的链接原样保存）
     static let ipdeepDefault = ResidentialProxy(
@@ -23,7 +24,19 @@ final class ProxyStore: ObservableObject {
         username: "d3612738000-res-country-us-session-21697330-sessiontime-5",
         password: "ddd123123",
         scheme: .http,
-        sessionTemplate: "{user}",
+        sessionTemplate: "{user}-session-{session}-sessiontime-5",
+        enabled: true
+    )
+
+    /// 第二条内置线路：ipreed 美国住宅（实测可用、真轮换）
+    static let ipreedDefault = ResidentialProxy(
+        name: "ipreed-US",
+        host: "us.ipreed.com",
+        port: 1111,
+        username: "1p7m3rydkalfnipreed_g-US_f-1001",
+        password: "157632896",
+        scheme: .http,
+        sessionTemplate: "{user}_sid-{session}_l-5",
         enabled: true
     )
 
@@ -36,7 +49,7 @@ final class ProxyStore: ObservableObject {
             loaded = PoolState()
         }
 
-        // 首次启动或从旧版本升级：把 ipdeep 默认线路塞进池子，免得每次手输
+        // 首次启动：把两条默认线路都塞进去
         if !UserDefaults.standard.bool(forKey: seedKey) {
             let def = Self.ipdeepDefault
             let exists = loaded.proxies.contains {
@@ -45,13 +58,29 @@ final class ProxyStore: ObservableObject {
             if !exists {
                 loaded.proxies.insert(def, at: 0)
             }
-            // 清掉旧版留下的空壳占位行
             loaded.proxies.removeAll { $0.host.isEmpty && $0.username.isEmpty }
             if loaded.proxies.isEmpty { loaded.proxies = [def] }
             UserDefaults.standard.set(true, forKey: seedKey)
         }
 
-        if loaded.proxies.isEmpty { loaded.proxies = [Self.ipdeepDefault] }
+        // 升级：补一条 ipreed 并修正 ipdeep 会话模板（让「连打5次」能真换 IP）
+        if !UserDefaults.standard.bool(forKey: seedKey2) {
+            let r = Self.ipreedDefault
+            if !loaded.proxies.contains(where: { $0.host.lowercased() == r.host.lowercased() && $0.port == r.port }) {
+                loaded.proxies.append(r)
+            }
+            for i in loaded.proxies.indices {
+                if loaded.proxies[i].host.lowercased() == Self.ipdeepDefault.host.lowercased() {
+                    loaded.proxies[i].sessionTemplate = "{user}-session-{session}-sessiontime-5"
+                    if loaded.proxies[i].username.hasPrefix("d3612738000-res-country-us") {
+                        loaded.proxies[i].username = "d3612738000-res-country-us"
+                    }
+                }
+            }
+            UserDefaults.standard.set(true, forKey: seedKey2)
+        }
+
+        if loaded.proxies.isEmpty { loaded.proxies = [Self.ipreedDefault] }
         state = loaded
         log("就绪。前提：FlClash 已开启 VPN 并已出海")
     }
